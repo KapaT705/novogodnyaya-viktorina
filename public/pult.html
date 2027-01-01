@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Пульт</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+* { box-sizing:border-box; margin:0; }
+html,body { height:100%; }
+body { background:#1c2340; color:#fff; font:600 17px/1.4 "Avenir Next","Helvetica Neue",Arial,sans-serif; padding:22px 26px; display:flex; flex-direction:column; gap:18px; }
+button { font:inherit; color:#fff; background:#323c68; border:0; border-radius:12px; padding:14px 18px; cursor:pointer; }
+button:hover { background:#3e4a7d; }
+button:active { transform:translateY(1px); }
+button:focus-visible { outline:3px solid #ffcf4a; outline-offset:2px; }
+button:disabled { opacity:.35; cursor:default; }
+header { display:flex; align-items:center; gap:18px; flex-wrap:wrap; }
+.tabs { display:flex; background:#121730; border-radius:14px; padding:5px; }
+.tabs button { background:none; font-size:19px; padding:10px 24px; }
+.tabs button.on { background:#ffcf4a; color:#1c2340; }
+#tv { margin-left:auto; color:#b9c1e4; text-align:right; }
+#tv b { color:#fff; font-size:19px; user-select:all; }
+#tv.ok { color:#7fe0a4; }
+main { flex:1; min-height:0; display:grid; grid-template-columns:minmax(0,1fr) 340px; gap:22px; }
+#view { position:relative; background:#0b0e1d; border-radius:16px; overflow:hidden; align-self:start; aspect-ratio:16/9; max-height:100%; }
+#view:fullscreen { border-radius:0; background:#000; width:100vw; height:100vh; }
+#view iframe, #view img { position:absolute; inset:0; width:100%; height:100%; border:0; pointer-events:none; object-fit:contain; }
+#hello { position:absolute; inset:0; display:grid; place-content:center; justify-items:center; gap:22px; text-align:center; padding:24px; background:#0b0e1d; z-index:2; }
+#hello h1 { font-size:34px; line-height:1.2; }
+#hello div { display:flex; gap:14px; flex-wrap:wrap; justify-content:center; }
+#hello button { font-size:21px; padding:18px 30px; background:#ffcf4a; color:#1c2340; }
+aside { display:flex; flex-direction:column; gap:12px; min-height:0; overflow:auto; padding:3px; }
+#where { font-size:21px; }
+#next { background:#2f9e5f; font-size:23px; padding:24px 18px; }
+#next:hover { background:#37b46d; }
+.pair { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+.three { display:grid; grid-template-columns:repeat(3,1fr); gap:12px; }
+.three button { padding:12px 6px; }
+#soon { width:100%; border-radius:12px; display:block; }
+.dim { color:#b9c1e4; font-size:15px; }
+#people { list-style:none; padding:0; display:grid; gap:6px; }
+#people li { display:flex; justify-content:space-between; gap:10px; background:#262f55; border-radius:10px; padding:7px 12px; }
+#people li.off { opacity:.5; }
+.hide { display:none !important; }
+@media (max-width:860px) { main { grid-template-columns:1fr; } body { height:auto; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="tabs"><button id="toSlides">Презентация</button><button id="toGame">Игра</button></div>
+  <p id="tv"></p>
+</header>
+<main>
+  <div id="view">
+    <img id="slide" class="hide" alt="Текущий слайд">
+    <div id="hello"><h1>Что показываем?</h1><div><button data-go="slides">Презентацию</button><button data-go="game">Игру</button></div><p class="dim">Звук идёт с этого Mac, пока на телевизоре не нажата жёлтая кнопка</p></div>
+  </div>
+  <aside id="side" class="hide">
+    <p id="where"></p>
+    <button id="next"></button>
+    <div class="pair" id="rowSlides"><button id="prev">Назад</button><button id="first">К началу</button></div>
+    <div id="rowGame" class="pair"><button id="pause">Пауза</button><button id="step">На шаг дальше</button></div>
+    <div class="three"><button id="music">Музыка</button><button id="quiet">Тише</button><button id="loud">Громче</button></div>
+    <button id="out"></button><p class="dim" id="outNote">Чтобы звук шёл с телевизора, нажмите на нём жёлтую кнопку</p>
+    <div class="pair"><button id="full">Весь экран на Mac</button><button id="end">Закончить</button><button id="bot">Добавить бота</button></div>
+    <div id="soonBox"><p class="dim">Следующий слайд</p><img id="soon" alt="Следующий слайд"></div>
+    <ul id="people"></ul>
+    <p class="dim" id="keys"></p>
+  </aside>
+</main>
+<audio id="song" src="/p/music.m4a" loop preload="none"></audio>
+<script>
+const $ = id => document.getElementById(id), song = $('song');
+let S = null, W = { mode: 'game', n: 1, count: 0 }, begun = false, musicOn = true, vol = .5, game = null;
+const post = o => fetch('/api', { method: 'POST', body: JSON.stringify(o) }).then(r => r.json());
+const act = d => post({ do: d }).catch(() => {});
+async function show(d, n) { try { W = await post({ do: 'show', d, n }); lost = 0; } catch { lost++; } draw(); }
+let lost = 0;
+
+/* Игра живёт во вложенном окне: оттуда же идёт её звук. На время презентации окно убираем, чтобы было тихо. */
+function openGame() {
+  if (game) return;
+  game = document.createElement('iframe'); game.src = '/tv'; game.allow = 'autoplay'; game.tabIndex = -1; game.title = 'Экран игры';
+  game.onload = () => { const w = game && game.contentWindow; if (!w || !w.power) return; w.addEventListener('keydown', e => { e.stopImmediatePropagation(); onKey(e); }, true); w.mute(plays()); w.power(); game.blur(); window.focus(); };
+  $('view').prepend(game);
+}
+function closeGame() { if (game) { game.remove(); game = null; } }
+const plays = () => !!(W.sound && W.sound.plays); // звук играет телевизор
+const tool = d => game && game.contentWindow.tool && game.contentWindow.tool(d);
+
+let fading; function fade(to) { clearInterval(fading); fading = setInterval(() => { const d = to - song.volume; if (Math.abs(d) < .03) { song.volume = to; clearInterval(fading); if (!to) song.pause(); } else song.volume += Math.sign(d) * .025; }, 40); }
+function tune() {
+  if (begun && W.mode === 'slides' && musicOn && W.music && !plays()) { if (song.paused) { song.volume = 0; song.play().catch(() => {}); } fade(vol); }
+  else if (!song.paused) fade(0);
+}
+async function go(mode) { begun = true; await show(mode); if (W.mode === 'game') openGame(); else closeGame(); tune(); }
+
+let lastMode = '', lastOut = false;
+function set(id, text) { if ($(id).textContent !== text) $(id).textContent = text; }
+function src(id, n) { const u = `/p/${n}.jpg?v=${W.stamp}`; if ($(id).getAttribute('src') !== u) $(id).src = u; }
+function draw() {
+  const slides = W.mode === 'slides', party = S && ['lobby', 'final'].includes(S.phase);
+  if (begun && lastMode !== W.mode) { lastMode = W.mode; if (slides) closeGame(); else openGame(); tune(); } // режим могли сменить с телевизора
+  if (lastOut !== plays()) { lastOut = plays(); if (game && game.contentWindow.mute) game.contentWindow.mute(lastOut); tune(); }
+  const snd = W.sound || {};
+  set('out', snd.out === 'tv' ? (plays() ? 'Звук: телевизор' : 'Звук: Mac (телевизор молчит)') : 'Звук: Mac'); $('out').disabled = !snd.can || !snd.ready;
+  $('outNote').classList.toggle('hide', !!snd.ready || !snd.can);
+  $('hello').classList.toggle('hide', begun); $('side').classList.toggle('hide', !begun);
+  $('toSlides').classList.toggle('on', begun && slides); $('toGame').classList.toggle('on', begun && !slides);
+  $('toSlides').disabled = document.querySelector('[data-go=slides]').disabled = !W.slides && !W.count;
+  $('tv').className = W.tv ? 'ok' : '';
+  const tv = lost > 1 ? 'Нет связи: нажмите «Викторина» ещё раз' : W.tv ? 'Телевизор на связи' : W.url ? `Откройте на телевизоре: <b>${W.url.replace('http://', '')}</b>` : '';
+  if ($('tv').innerHTML !== tv) $('tv').innerHTML = tv;
+  for (const id of ['rowSlides', 'soonBox', 'slide']) $(id).classList.toggle('hide', !slides);
+  for (const id of ['rowGame', 'people']) $(id).classList.toggle('hide', slides);
+  $('end').classList.toggle('hide', slides || !S || S.phase === 'lobby'); $('bot').classList.toggle('hide', slides || !S || S.phase !== 'lobby');
+  if (slides) {
+    set('where', W.count ? `Слайд ${W.n} из ${W.count}` : 'Готовлю слайды…');
+    set('next', W.count && W.n === W.count ? 'Перейти к игре' : 'Следующий слайд');
+    $('next').disabled = !W.count; $('prev').disabled = $('first').disabled = W.n <= 1;
+    if (W.count) { src('slide', W.n); $('soonBox').classList.toggle('hide', W.n >= W.count); if (W.n < W.count) src('soon', W.n + 1); }
+    set('music', (plays() ? W.sound.music : musicOn) ? 'Музыка: да' : 'Музыка: нет');
+    set('keys', 'Стрелки листают, M музыка, F весь экран');
+  } else if (S) {
+    const people = S.players.length, q = S.q && !party;
+    set('where', S.phase === 'lobby' ? (people ? `Игроков: ${people}` : 'Ждём игроков') : S.phase === 'final' ? 'Игра окончена' : S.phase === 'awards' ? 'Награждение' : `Раунд ${S.round ? S.round.i + 1 : 1}${q ? `, вопрос ${S.n} из ${S.of}` : ''}`);
+    set('next', S.phase === 'lobby' ? 'Начать игру' : S.phase === 'final' ? 'Сыграть ещё' : q ? 'Следующий вопрос' : 'Дальше');
+    $('next').disabled = (party && !people) || (!party && S.paused);
+    set('pause', S.paused ? 'Продолжить' : 'Пауза'); $('pause').disabled = !!party; $('step').disabled = !!party || S.paused;
+    set('music', !plays() ? 'Музыка' : W.sound.music ? 'Музыка: да' : 'Музыка: нет');
+    set('keys', 'Стрелка вправо: на шаг дальше, пробел: пауза, M музыка, F весь экран');
+    const html = [...S.players].sort((a, b) => b.score - a.score).map(p => `<li class="${p.on ? '' : 'off'}"><span></span><b>${p.score}</b></li>`).join('');
+    if ($('people').dataset.h !== html + S.players.map(p => p.name)) { $('people').innerHTML = html; $('people').dataset.h = html + S.players.map(p => p.name); [...S.players].sort((a, b) => b.score - a.score).forEach((p, i) => { $('people').children[i].firstChild.textContent = p.name + (p.on ? '' : ' (нет связи)'); }); }
+  }
+}
+
+function forward() { if (W.mode === 'slides') return W.n === W.count ? go('game') : show('next'); if (S) act(['lobby', 'final'].includes(S.phase) ? 'start' : 'nextq'); }
+let sure = 0;
+const press = {
+  next: forward, prev: () => show('prev'), first: () => show('slide', 1), pause: () => act('pause'), step: () => act('skip'), bot: () => act('bot'),
+  out: () => show('out'),
+  music: () => { if (plays()) show('music'); else if (W.mode === 'slides') { musicOn = !musicOn; tune(); draw(); } else tool('music'); },
+  quiet: () => louder(.8), loud: () => louder(1.25),
+  full: () => (document.fullscreenElement ? document.exitFullscreen() : $('view').requestFullscreen()),
+  end: () => { if (Date.now() - sure < 3000) { sure = 0; set('end', 'Закончить'); act('lobby'); } else { sure = Date.now(); set('end', 'Точно закончить?'); setTimeout(() => set('end', 'Закончить'), 3000); } },
+  toSlides: () => go('slides'), toGame: () => go('game'),
+};
+function louder(k) { if (plays()) show(k > 1 ? 'loud' : 'quiet'); else if (W.mode === 'slides') { musicOn = true; vol = Math.min(1, Math.max(.05, vol * k)); tune(); draw(); } else tool(k > 1 ? 'loud' : 'quiet'); }
+document.onclick = e => { const b = e.target.closest('button'); if (!b) return; if (b.dataset.go) go(b.dataset.go); else if (press[b.id]) press[b.id](); b.blur(); };
+function onKey(e) {
+  if (e.repeat || e.metaKey || e.ctrlKey || e.altKey || !begun) return;
+  const slides = W.mode === 'slides', c = e.code, party = S && ['lobby', 'final'].includes(S.phase);
+  const f = c === 'ArrowRight' || c === 'PageDown' ? (slides ? (W.n < W.count ? press.next : () => {}) : press.step) : c === 'ArrowLeft' || c === 'PageUp' ? (slides ? press.prev : null)
+    : c === 'Space' ? (slides ? (W.n < W.count ? press.next : () => {}) : party ? press.next : press.pause) : c === 'KeyM' ? press.music : c === 'KeyF' ? press.full : c === 'ArrowUp' ? press.loud : c === 'ArrowDown' ? press.quiet : null;
+  if (f) { e.preventDefault(); f(); }
+}
+addEventListener('keydown', onKey);
+
+const es = new EventSource('/events?host=1'); es.onmessage = e => { S = JSON.parse(e.data); draw(); };
+show(); setInterval(() => show(), 1500);
+</script>
+</body>
+</html>

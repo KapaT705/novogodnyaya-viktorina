@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#141c66">
+<title>Викторина</title>
+<style>
+:root { --ink:#24140f; --gold:#ffcf4a; --cream:#fff6e5; --red:#e0312f; --green:#1f9d61; }
+* { box-sizing:border-box; margin:0; -webkit-tap-highlight-color:transparent; }
+html,body { height:100%; overflow:hidden; overscroll-behavior:none; }
+body { background:radial-gradient(circle at 50% 40%, #3a54dd, #2238b8 45%, #141c66); color:#fff; font:700 20px/1.25 -apple-system,"SF Pro Rounded",Roboto,"Segoe UI",sans-serif; -webkit-user-select:none; user-select:none; touch-action:manipulation; }
+#app { position:fixed; inset:0; display:flex; flex-direction:column; padding:calc(14px + env(safe-area-inset-top)) 18px calc(14px + env(safe-area-inset-bottom)); max-width:560px; margin:auto; }
+.me { display:flex; align-items:center; gap:10px; font-size:20px; }
+.me svg { width:44px; height:44px; flex:none; } .me b { margin-left:auto; font-size:28px; font-weight:900; color:var(--gold); }
+main { flex:1; min-height:0; display:flex; flex-direction:column; justify-content:center; align-items:center; text-align:center; gap:16px; overflow:auto; }
+h1 { font-size:36px; line-height:1.08; font-weight:900; text-wrap:balance; } h2 { font-size:22px; line-height:1.2; font-weight:800; text-wrap:balance; }
+p { font-weight:600; color:#d9dfff; text-wrap:balance; }
+button,input { font:inherit; border:4px solid var(--ink); border-radius:20px; }
+button { min-height:58px; padding:12px 22px; background:var(--cream); color:#1b2470; font-weight:800; touch-action:manipulation; }
+button:active { transform:translateY(2px); }
+button:focus-visible,input:focus-visible { outline:4px solid var(--gold); outline-offset:2px; }
+.go { background:var(--gold); color:var(--ink); font-size:24px; width:100%; }
+input { width:100%; padding:16px; font-size:26px; font-weight:800; text-align:center; background:#fff; color:#1b2470; -webkit-user-select:text; user-select:text; }
+form { width:100%; display:grid; gap:14px; }
+#buzz { width:min(78vw,46vh,380px); aspect-ratio:1; border-radius:50%; border:8px solid var(--ink); background:radial-gradient(circle at 40% 30%, #ff7b68, #e0312f 55%, #b01d20); box-shadow:0 16px 0 #7d1216, 0 20px 0 6px var(--ink); color:#fff; font-size:clamp(40px,14vw,66px); font-weight:900; padding:0; margin-bottom:22px; }
+#buzz:active,#buzz.hit { transform:translateY(12px); box-shadow:0 4px 0 #7d1216, 0 8px 0 6px var(--ink); }
+#buzz:disabled { filter:grayscale(1) brightness(.75); font-size:25px; }
+.opts { width:100%; display:grid; gap:12px; }
+.opts button { min-height:70px; font-size:22px; line-height:1.12; }
+.opts button:disabled { opacity:.4; } .opts .dead { text-decoration:line-through; }
+.opts .mine { background:var(--gold); opacity:1!important; }
+.big svg { width:148px; height:148px; display:block; } .big { background:none; border:0; padding:0; }
+.delta { font-size:80px; line-height:1; font-weight:900; } .plus { color:#6df0a8; } .minus { color:#ff9c8f; }
+footer { display:flex; gap:10px; } footer button { flex:1; min-height:48px; padding:8px; font-size:17px; background:#0f1756; color:#fff; border-color:#5a70ef; }
+#net { position:fixed; left:0; right:0; top:0; padding:calc(10px + env(safe-area-inset-top)) 14px 10px; background:var(--red); text-align:center; font-size:17px; display:none; z-index:3; }
+#err { color:#ffc2b8; min-height:24px; }
+@keyframes pop { from { opacity:0; transform:scale(.8); } }
+.late { animation:pop .5s 1.7s both; }
+video { position:fixed; width:2px; height:2px; opacity:.01; pointer-events:none; left:0; bottom:0; }
+</style>
+</head>
+<body>
+<div id="net">Нет связи. Проверьте, что телефон в домашнем Wi-Fi</div>
+<div id="app"></div>
+<video id="awake" src="/awake.mp4" playsinline loop preload="auto"></video>
+<script src="/faces.js"></script>
+<script>
+const app = document.getElementById('app'), net = document.getElementById('net'), awake = document.getElementById('awake');
+let mem = {}; const store = { get(k) { try { return localStorage.getItem(k); } catch { return mem[k] || null; } }, set(k, v) { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { mem[k] = v; } } };
+let token = store.get('quizToken'), S = null, es = null, lastMsg = Date.now(), last = '', shownAt = 0, optKey = '', sent = '', wasMine = false;
+
+async function post(body, tries = 3) {
+  for (let i = 0; i < tries; i++) {
+    const c = new AbortController(), t = setTimeout(() => c.abort(), 2500);
+    try { const r = await fetch('/api', { method: 'POST', body: JSON.stringify({ token, ...body }), signal: c.signal }); return await r.json(); }
+    catch { await new Promise(r => setTimeout(r, 150)); } finally { clearTimeout(t); }
+  }
+  sent = ''; draw(true); return null;
+}
+function connect() {
+  if (es) es.close();
+  if (!token) return;
+  lastMsg = Date.now();
+  es = new EventSource('/events?token=' + encodeURIComponent(token));
+  es.onmessage = e => { alive(); S = JSON.parse(e.data); draw(); };
+  es.addEventListener('ping', alive);
+  es.addEventListener('kicked', () => { es.close(); es = null; token = null; S = null; store.set('quizToken', null); alive(); draw(true); });
+}
+function alive() { lastMsg = Date.now(); net.style.display = 'none'; }
+// Телефон засыпал или Wi-Fi моргнул: сами возвращаемся в игру.
+setInterval(() => { if (token && Date.now() - lastMsg > 6500) { net.style.display = 'block'; connect(); lastMsg = Date.now() - 2500; } }, 1000);
+const back = () => { if (!document.hidden && token) { connect(); keepAwake(); } };
+document.addEventListener('visibilitychange', back); addEventListener('pageshow', e => { if (e.persisted) back(); }); addEventListener('online', back);
+function keepAwake() { awake.play().catch(() => {}); }
+
+function put(html) { if (html !== last) { last = html; app.innerHTML = html; } }
+function draw(force) {
+  if (force) last = '';
+  if (!token) return put(`<main><h1>Новогодняя викторина</h1><p>Как вас зовут?</p><form id="f"><input id="name" maxlength="12" autocomplete="off" autocapitalize="words" enterkeyhint="go" aria-label="Ваше имя" value="${esc(store.get('quizName') || '')}"><button class="go">Играть</button></form><p id="err"></p></main>`);
+  if (!S) return put('<main><h1>Подключаемся…</h1></main>');
+  const s = S, me = s.players.find(p => p.id === s.me);
+  if (!me) return;
+  const mine = s.phase === 'answer' && s.answering === me.id;
+  if (mine && !wasMine) navigator.vibrate?.(120);
+  wasMine = mine;
+  const key = (mine || s.phase === 'all') ? s.phase + s.n : '';
+  if (key !== optKey) { optKey = key; shownAt = Date.now(); }
+  if (sent && sent !== s.phase + s.n) sent = '';
+  const list = [...s.players].sort((a, b) => b.score - a.score), place = 1 + list.filter(p => p.score > me.score).length;
+  const who = s.players.find(p => p.id === s.answering);
+  const pick = off => `<div class="opts">${s.q.options.map((o, i) => { const dead = s.dead.includes(i), m = s.mine === i; return `<button data-i="${i}" class="${dead ? 'dead' : ''} ${m ? 'mine' : ''}" ${off || dead ? 'disabled' : ''}>${esc(o)}</button>`; }).join('')}</div>`;
+  let body = '';
+  if (s.paused) body = '<h1>Пауза</h1><p>Можно подлить и доесть</p>';
+  else if (s.phase === 'lobby') body = `<button class="big" data-do="face" aria-label="Сменить зверя">${face(me.face)}</button><p>Нажмите на зверя, чтобы сменить</p><h1>${esc(me.name)}, вы в игре!</h1><p>За столом ${s.players.length} ${plural(s.players.length, 'игрок', 'игрока', 'игроков')}</p>${me.cap ? '<button class="go" data-do="start">Начать игру</button><p>Нажмите, когда все подключатся</p>' : '<p>Скоро начнём, смотрите на телевизор</p>'}`;
+  else if (s.phase === 'round') body = `<h1>${esc(s.round.title)}</h1><p>${esc(s.round.rules)}</p>`;
+  else if (s.phase === 'buzz') body = me.tried ? '<button id="buzz" disabled>Вы уже отвечали</button>' : `<h2>${esc(s.q.text)}</h2><button id="buzz" class="${sent ? 'hit' : ''}">ЖМИ!</button>`;
+  else if (mine) body = `<h2>${esc(s.q.text)}</h2>${pick(sent)}`;
+  else if (s.phase === 'answer') body = `<div class="big">${face(who ? who.face : 0)}</div><h1>Отвечает ${esc(who ? who.name : '')}</h1><p>${me.tried ? 'Вы в этом вопросе уже отвечали' : 'Ошибётся, и кнопка снова ваша'}</p>`;
+  else if (s.phase === 'read') body = `<h2>${esc(s.q.text)}</h2><p>Слушайте. Варианты появятся, когда вопрос дочитают</p>`;
+  else if (s.phase === 'all') body = `<h2>${esc(s.q.text)}</h2>${pick(sent || s.mine !== null)}<p>${s.mine !== null ? 'Ответ принят' : 'Выберите ответ'}</p>`;
+  else if (s.phase === 'reveal') body = `<div class="delta ${me.delta > 0 ? 'plus' : me.delta < 0 ? 'minus' : ''}">${me.delta > 0 ? '+' : ''}${pts(me.delta)}</div><p>Правильный ответ</p><h1>${esc(s.q.options[s.right])}</h1>`;
+  else if (s.phase === 'awards') body = s.award.id === me.id ? `<div class="late"><div class="big" style="display:grid;place-items:center">${face(me.face)}</div>${s.award.titles.map(t => `<h1 style="margin:16px 0 6px">${esc(t.title)}</h1><p>${esc(t.note)}</p>`).join('')}</div>` : '<h1>Кто есть кто за этим столом</h1><p>Смотрите на экран</p>';
+  else if (s.phase === 'scores' || s.phase === 'final') body = `<div class="big">${face(me.face)}</div><h1>${s.phase === 'final' && place === 1 ? 'Победа!' : `${place} место`}</h1><p>${pts(me.score)} ${plural(Math.abs(me.score), 'очко', 'очка', 'очков')}</p>${s.phase === 'final' && me.title ? `<h2 style="color:var(--gold)">${esc(me.title)}</h2>` : ''}${s.phase === 'final' ? `<h2>С Новым годом!</h2>${me.cap ? '<button class="go" data-do="start">Сыграть ещё раз</button>' : ''}` : ''}`;
+  const foot = s.phase === 'lobby' ? '<footer><button data-do="leave">Выйти</button></footer>' : me.cap && s.phase !== 'final' ? `<footer><button data-do="pause">${s.paused ? 'Продолжить' : 'Пауза'}</button></footer>` : '';
+  put(`<div class="me">${face(me.face)}<span>${esc(me.name)}</span><b>${pts(me.score)}</b></div><main>${body}</main>${foot}`);
+}
+
+// Кнопка срабатывает в момент касания, а не когда палец отпустили.
+app.addEventListener('pointerdown', e => {
+  if (!e.target.closest('#buzz') || !S || S.phase !== 'buzz' || sent) return;
+  e.preventDefault(); sent = 'buzz' + S.n; navigator.vibrate?.(40); post({ do: 'buzz', n: S.n }); draw();
+});
+app.addEventListener('click', e => {
+  keepAwake();
+  const o = e.target.closest('[data-i]'), d = e.target.closest('[data-do]');
+  if (o && !sent && Date.now() - shownAt > 350) { sent = S.phase + S.n; S.mine = +o.dataset.i; post({ do: 'answer', i: +o.dataset.i, n: S.n }); draw(); }
+  if (d) post({ do: d.dataset.do });
+});
+app.addEventListener('submit', async e => {
+  e.preventDefault(); keepAwake();
+  const input = document.getElementById('name'), err = document.getElementById('err'), name = input.value.trim();
+  if (!name) { err.textContent = 'Напишите имя'; return; }
+  input.blur(); store.set('quizName', name);
+  const r = await post({ do: 'join', name });
+  if (r && r.token) { token = r.token; store.set('quizToken', token); draw(); connect(); }
+  else { const x = document.getElementById('err'); if (x) x.textContent = r ? r.error : 'Не получилось. Проверьте Wi-Fi и попробуйте ещё раз'; }
+});
+draw(); connect();
+</script>
+</body>
+</html>
